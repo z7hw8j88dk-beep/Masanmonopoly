@@ -1151,7 +1151,7 @@
   </div>
 
   <script type="module">
-    import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+    import { initializeApp, getApps, deleteApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
     import { getAuth, signInAnonymously, signInWithCustomToken } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
     import { getFirestore, doc, setDoc, getDoc, updateDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
 
@@ -1909,6 +1909,20 @@
     let fbApp = null, db = null, auth = null, currentUser = null;
     let roomUnsub = null;
 
+    function formatFirebaseError(err) {
+      const code = err?.code || '';
+      if (code.includes('operation-not-allowed') || code.includes('admin-restricted-operation')) {
+        return 'Firebase 콘솔 → Authentication → 익명(Anonymous) 로그인을 켜주세요!';
+      }
+      if (code.includes('permission-denied')) {
+        return 'Firebase 콘솔 → Firestore → 규칙(Rules)을 테스트 모드(allow read, write: if true;)로 열어주세요!';
+      }
+      if (code.includes('not-found') || code.includes('failed-precondition')) {
+        return 'Firebase 콘솔에서 Firestore Database를 먼저 생성해 주세요!';
+      }
+      return err?.message || code || '네트워크 또는 설정 오류';
+    }
+
     async function initFirebase(customConfig = null) {
       try {
         let cfg = customConfig || DEFAULT_FIREBASE_CONFIG;
@@ -1916,6 +1930,10 @@
         if (!cfg || !cfg.apiKey) {
           document.getElementById('fbStatusText').textContent = '📴 오프라인 모드 (외부 서버 미연결)';
           return false;
+        }
+        // 기존 앱이 있으면 정리 후 재초기화 (중복 초기화 오류 방지)
+        if (getApps().length > 0) {
+          await Promise.all(getApps().map(a => deleteApp(a).catch(() => {})));
         }
         fbApp = initializeApp(cfg);
         db = getFirestore(fbApp);
@@ -1929,7 +1947,7 @@
         return true;
       } catch (err) {
         console.error('Firebase init error:', err);
-        document.getElementById('fbStatusText').textContent = '⚠️ 온라인 서버 연결 실패 (로컬 가능)';
+        document.getElementById('fbStatusText').textContent = `⚠️ 연결 실패: ${formatFirebaseError(err)}`;
         return false;
       }
     }
@@ -2747,43 +2765,59 @@
 
     // 온라인 방 생성/입장 확정
     document.getElementById('btnConfirmOnlineEntry').addEventListener('click', async () => {
-      if (!db || !currentUser) { document.getElementById('fbConfigModal').classList.remove('hidden'); return; }
+      if (!db || !currentUser) {
+        const ok = await initFirebase();
+        if (!ok) { document.getElementById('fbConfigModal').classList.remove('hidden'); return; }
+      }
+      const btn = document.getElementById('btnConfirmOnlineEntry');
+      const prevText = btn.textContent;
       const nick = document.getElementById('inputNickname').value.trim() || CHARACTERS[selectedCharId].name;
       myUid = currentUser.uid; mode = 'online';
 
-      if (onlineEntryMode === 'host') {
-        const code = String(1000 + Math.floor(Math.random() * 9000));
-        currentRoomCode = code; isHost = true;
-        G = {
-          status: 'lobby', hostUid: myUid,
-          players: [{ uid: myUid, id: 0, charId: selectedCharId, name: nick, color: COLORS[0], isAI: false, pos: 0, money: 150, jailTurns: 0, bankrupt: false }],
-          ownership: {}, current: 0, round: 1, fund: 0, doublesStreak: 0, extraTurn: false, busMode: false,
-          dice: [1, 6], diceText: '주사위를 굴려 마산 투어를 시작하세요!', logs: [`👑 ${nick}님이 방(${code})을 만들었습니다!`],
-          lastReaction: null, endHeadline: ''
-        };
-        await setDoc(getRoomDocRef(code), G);
-        document.getElementById('onlineEntryModal').classList.add('hidden');
-        subscribeRoom(code);
-      } else {
-        const code = document.getElementById('inputRoomCode').value.trim();
-        if (code.length !== 4) { spawnReactionBubble('알림', '🔑 4자리 코드를 입력하세요'); return; }
-        const snap = await getDoc(getRoomDocRef(code));
-        if (!snap.exists()) { spawnReactionBubble('알림', '❌ 존재하지 않는 방입니다'); return; }
-        const room = snap.data();
-        if (room.status !== 'lobby') { spawnReactionBubble('알림', '⚠️ 이미 게임이 시작된 방입니다'); return; }
-        if (room.players.length >= 6) { spawnReactionBubble('알림', '⚠️ 방이 가득 찼습니다 (최대 6인)'); return; }
+      try {
+        btn.disabled = true;
+        btn.textContent = '⏳ 서버와 연결 중...';
 
-        currentRoomCode = code;
-        if (!room.players.some(p => p.uid === myUid)) {
-          const idx = room.players.length;
-          room.players.push({
-            uid: myUid, id: idx, charId: selectedCharId, name: nick, color: COLORS[idx],
-            isAI: false, pos: 0, money: 150, jailTurns: 0, bankrupt: false
-          });
-          await setDoc(getRoomDocRef(code), room);
+        if (onlineEntryMode === 'host') {
+          const code = String(1000 + Math.floor(Math.random() * 9000));
+          currentRoomCode = code; isHost = true;
+          G = {
+            status: 'lobby', hostUid: myUid,
+            players: [{ uid: myUid, id: 0, charId: selectedCharId, name: nick, color: COLORS[0], isAI: false, pos: 0, money: 150, jailTurns: 0, bankrupt: false }],
+            ownership: {}, current: 0, round: 1, fund: 0, doublesStreak: 0, extraTurn: false, busMode: false,
+            dice: [1, 6], diceText: '주사위를 굴려 마산 투어를 시작하세요!', logs: [`👑 ${nick}님이 방(${code})을 만들었습니다!`],
+            lastReaction: null, endHeadline: ''
+          };
+          await setDoc(getRoomDocRef(code), G);
+          document.getElementById('onlineEntryModal').classList.add('hidden');
+          subscribeRoom(code);
+        } else {
+          const code = document.getElementById('inputRoomCode').value.trim();
+          if (code.length !== 4) { spawnReactionBubble('알림', '🔑 4자리 코드를 입력하세요'); return; }
+          const snap = await getDoc(getRoomDocRef(code));
+          if (!snap.exists()) { spawnReactionBubble('알림', '❌ 존재하지 않는 방입니다'); return; }
+          const room = snap.data();
+          if (room.status !== 'lobby') { spawnReactionBubble('알림', '⚠️ 이미 게임이 시작된 방입니다'); return; }
+          if (room.players.length >= 6) { spawnReactionBubble('알림', '⚠️ 방이 가득 찼습니다 (최대 6인)'); return; }
+
+          currentRoomCode = code;
+          if (!room.players.some(p => p.uid === myUid)) {
+            const idx = room.players.length;
+            room.players.push({
+              uid: myUid, id: idx, charId: selectedCharId, name: nick, color: COLORS[idx],
+              isAI: false, pos: 0, money: 150, jailTurns: 0, bankrupt: false
+            });
+            await setDoc(getRoomDocRef(code), room);
+          }
+          document.getElementById('onlineEntryModal').classList.add('hidden');
+          subscribeRoom(code);
         }
-        document.getElementById('onlineEntryModal').classList.add('hidden');
-        subscribeRoom(code);
+      } catch (err) {
+        console.error('Online entry error:', err);
+        spawnReactionBubble('서버 오류', `⚠️ ${formatFirebaseError(err)}`);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = prevText;
       }
     });
 
@@ -2892,7 +2926,8 @@
     document.querySelectorAll('[data-close]').forEach(btn => btn.addEventListener('click', () => document.getElementById(btn.dataset.close).classList.add('hidden')));
 
     // 초기화 + ?room=XXXX 자동 초대 입장 처리
-    window.addEventListener('DOMContentLoaded', async () => {
+    // (module 스크립트는 로드 시점에 이미 DOMContentLoaded가 지나갈 수 있어 즉시 실행 분기 처리)
+    async function bootstrapApp() {
       initCharCache();
       buildBoardDOM();
       renderDie('die1', 1); renderDie('die2', 6);
@@ -2903,7 +2938,13 @@
       if (roomParam && /^\d{4}$/.test(roomParam)) {
         openInviteJoinModal(roomParam);
       }
-    });
+    }
+
+    if (document.readyState === 'loading') {
+      window.addEventListener('DOMContentLoaded', bootstrapApp);
+    } else {
+      bootstrapApp();
+    }
   </script>
 </body>
 </html>
