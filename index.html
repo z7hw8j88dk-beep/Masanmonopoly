@@ -1898,15 +1898,21 @@
      * 5. Firebase 초기화 & 게임 상태
      *************************************************************************/
     const appId = typeof __app_id !== 'undefined' ? __app_id : 'masan-monopoly-bitna';
+    const DEFAULT_FIREBASE_CONFIG = {
+      apiKey: "AIzaSyDDS2DEiAJaJ330IOyxtEqo904r7P3EgfI",
+      authDomain: "masan-monopoly.firebaseapp.com",
+      projectId: "masan-monopoly",
+      storageBucket: "masan-monopoly.firebasestorage.app",
+      messagingSenderId: "345067624248",
+      appId: "1:345067624248:web:378f0efe1383ba858153cd"
+    };
     let fbApp = null, db = null, auth = null, currentUser = null;
     let roomUnsub = null;
 
     async function initFirebase(customConfig = null) {
       try {
-        let cfg = customConfig;
-        if (!cfg && typeof __firebase_config !== 'undefined' && __firebase_config) {
-          cfg = typeof __firebase_config === 'string' ? JSON.parse(__firebase_config) : __firebase_config;
-        }
+        let cfg = customConfig || DEFAULT_FIREBASE_CONFIG;
+        const useEnvToken = !customConfig && !DEFAULT_FIREBASE_CONFIG.apiKey && typeof __initial_auth_token !== 'undefined' && __initial_auth_token;
         if (!cfg || !cfg.apiKey) {
           document.getElementById('fbStatusText').textContent = '📴 오프라인 모드 (외부 서버 미연결)';
           return false;
@@ -1914,7 +1920,7 @@
         fbApp = initializeApp(cfg);
         db = getFirestore(fbApp);
         auth = getAuth(fbApp);
-        if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+        if (useEnvToken) {
           currentUser = (await signInWithCustomToken(auth, __initial_auth_token)).user;
         } else {
           currentUser = (await signInAnonymously(auth)).user;
